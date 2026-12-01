@@ -1,4 +1,4 @@
-.PHONY: help aws-profiles up start stop status destroy web-tunnel kube-tunnel argocd-ui validate validate-live validate-recovery
+.PHONY: help aws-profiles up start stop status destroy web-tunnel kube-tunnel flux-status house-price-tunnel validate validate-live validate-recovery
 
 LAB := infrastructure/terraform
 PROJECT_AWS_CONFIG := $(abspath $(LAB)/project.awsconfig)
@@ -27,7 +27,8 @@ help:
 		'  destroy            Delete the lab infrastructure and root disks' \
 		'  web-tunnel         Forward web ingress (default: 80:80 443:443)' \
 		'  kube-tunnel        Set up kubeconfig and forward the Kubernetes API' \
-		'  argocd-ui          Forward the Argo CD UI to localhost:8443 (requires kube-tunnel)' \
+		'  flux-status        Show Flux source, chart, and release status (requires kube-tunnel)' \
+		'  house-price-tunnel  Forward the house-price predictor to localhost:8501 (requires kube-tunnel)' \
 		'  validate           Run Terraform checks and mocked lifecycle tests' \
 		'  validate-live      Check connectivity and ingress on the running lab' \
 		'  validate-recovery  Stop and restart the lab to verify recovery'
@@ -64,10 +65,13 @@ web-tunnel:
 kube-tunnel:
 	@bash $(LAB)/kube-tunnel.sh
 
-argocd-ui:
+flux-status:
+	@kubectl --kubeconfig="$$HOME/.kube/kthw-aws.yaml" -n house-price get gitrepositories,helmcharts,helmreleases
+
+house-price-tunnel:
 	@printf '%s\n' 'Keep make kube-tunnel running in another terminal.' \
-		'Once forwarding starts, open https://localhost:8443.'
-	@kubectl --kubeconfig="$$HOME/.kube/kthw-aws.yaml" -n argocd port-forward svc/argocd-server 8443:443
+		'Once forwarding starts, open http://localhost:8501.'
+	@kubectl --kubeconfig="$$HOME/.kube/kthw-aws.yaml" -n house-price port-forward --address=localhost svc/house-price-streamlit 8501:8501
 
 # Start with local checks before running the tests that use AWS.
 validate:

@@ -1,0 +1,39 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: house-price
+  namespace: house-price
+spec:
+  interval: 1m
+  url: https://github.com/cakesmith/house-price-predictor.git
+  ref:
+    branch: main
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: house-price
+  namespace: house-price
+spec:
+  interval: 5m
+  releaseName: house-price
+  serviceAccountName: house-price-helm
+  chart:
+    spec:
+      chart: ./deployment/kubernetes/house-price-model
+      sourceRef:
+        kind: GitRepository
+        name: house-price
+      # Image promotions change the lab values without bumping Chart.yaml.
+      reconcileStrategy: Revision
+      valuesFiles:
+        - deployment/kubernetes/house-price-model/values.yaml
+        - deployment/kubernetes/house-price-model/values-kthw-lab.yaml
+  install:
+    crds: Skip
+    strategy:
+      name: RetryOnFailure
+  upgrade:
+    crds: Skip
+  driftDetection:
+    mode: enabled

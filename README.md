@@ -28,6 +28,8 @@ Component versions:
 
 Terraform provisions a public jumpbox and three private Kubernetes machines. Follow the [AWS setup guide](infrastructure/terraform/README.md) to configure the AWS profiles, Terraform backend, and SSH key. Run `make` from the repository root to list the available commands.
 
+After bootstrapping Kubernetes, use the [Flux setup guide](gitops/flux/README.md) to deploy the house-price predictor or migrate an existing deployment from Argo CD.
+
 | Command | What it does |
 | --- | --- |
 | `make aws-profiles` | Generates the [shared AWS role profiles](infrastructure/terraform/README.md#2-set-up-the-project-roles-and-state-bucket) after you have a member account. |
