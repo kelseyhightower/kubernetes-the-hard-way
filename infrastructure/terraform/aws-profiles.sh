@@ -36,6 +36,10 @@ source_profile = kthw-management
 role_arn = arn:aws:iam::$account:role/kubernetes-hard-way-provisioner
 source_profile = kthw-management
 
+[profile house-price-provisioner]
+role_arn = arn:aws:iam::$account:role/house-price-provisioner
+source_profile = kthw-management
+
 [profile kthw-instance-access]
 role_arn = arn:aws:iam::$account:role/kubernetes-hard-way-instance-access
 source_profile = kthw-management

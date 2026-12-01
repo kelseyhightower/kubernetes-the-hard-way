@@ -74,6 +74,7 @@ For a checkout without the local account state, pass `PROJECT_ACCOUNT_ID=YOUR_ME
 | `kthw-management` | | Use your existing management login to create the member account and assume the other roles. |
 | `kthw-bootstrap` | `OrganizationAccountAccessRole` | Create the state bucket and project roles with the `state-bucket` Terraform configuration. |
 | `kthw-provisioner` | `kubernetes-hard-way-provisioner` | Read and write lab state and manage Terraform resources, including creating and terminating EC2 instances. |
+| `house-price-provisioner` | `house-price-provisioner` | Manage the house-price Terraform state and its GitHub OIDC provider, and remove legacy app deployment access. |
 | `kthw-instance-access` | `kubernetes-hard-way-instance-access` | Start and stop tagged lab instances, check EC2 status, and open a Session Manager SSH tunnel to the jumpbox. |
 
 Create `state-bucket/account.auto.tfvars` with the same member account ID, a globally unique S3 bucket name, and your management IAM principal ARN. Use the IAM ARN beginning with `arn:aws:iam::`. If `get-caller-identity` showed an assumed-role session ARN, use the underlying IAM role ARN, including its path if it has one.
@@ -84,7 +85,7 @@ bucket_name           = "kubernetes-hard-way-PROJECT_ACCOUNT_ID-tfstate"
 trusted_principal_arn = "YOUR_MANAGEMENT_IAM_PRINCIPAL_ARN"
 ```
 
-The bootstrap Terraform configuration gives both operational roles a trust policy for `trusted_principal_arn`. The management principal also needs an identity policy allowing `sts:AssumeRole` on the member account roles it uses. Verify that `kthw-bootstrap` resolves to the member account, then review and apply the bootstrap plan. If the account was just created, allow a short time for its bootstrap role to become available.
+The bootstrap Terraform configuration gives the operational roles a trust policy for `trusted_principal_arn`. The management principal also needs an identity policy allowing `sts:AssumeRole` on the member account roles it uses. Verify that `kthw-bootstrap` resolves to the member account, then review and apply the bootstrap plan. If the account was just created, allow a short time for its bootstrap role to become available.
 
 ```sh
 aws --profile kthw-bootstrap sts get-caller-identity
@@ -94,13 +95,93 @@ AWS_PROFILE=kthw-bootstrap terraform -chdir=state-bucket apply tfplan
 terraform -chdir=state-bucket output -raw backend_config > lab.s3.tfbackend
 aws --profile kthw-provisioner sts get-caller-identity
 aws --profile kthw-instance-access sts get-caller-identity
+aws --profile house-price-provisioner sts get-caller-identity
 ```
 
-Both operational identity checks should return the member account and the corresponding assumed-role ARN. If a profile is missing, check which config file the command has selected and run `aws configure list-profiles`. If STS returns `AccessDenied`, check both the role trust policy and the management principal's permission to assume it.
+The operational identity checks should return the member account and the corresponding assumed-role ARN. If a profile is missing, check which config file the command has selected and run `aws configure list-profiles`. If STS returns `AccessDenied`, check both the role trust policy and the management principal's permission to assume it.
 
-This creates a private, encrypted, versioned bucket with S3 lock files enabled in the lab backend. The bucket policy denies direct object access to principals other than the provisioner. The bootstrap administrator can edit the policy for recovery. The provisioner manages the lab's EC2 and VPC resources in the configured region. Keep routine access in the project account limited to the roles intended for it.
+This creates a private, encrypted, versioned bucket with S3 lock files enabled in the lab backend. The bucket policy allows the provisioner roles through its object-access deny. The app role's identity policy grants access only to its default workspace state and lock objects. The bootstrap administrator can edit the policy for recovery. The provisioner manages the lab's EC2 and VPC resources in the configured region. Keep routine access in the project account limited to the roles intended for it.
 
 Back up `project-account/terraform.tfstate` and `state-bucket/terraform.tfstate` in a secure location separate from the lab's state bucket. Git ignores these two local state files, your `*.auto.tfvars`, and the generated `lab.s3.tfbackend`. The lab state itself lives in S3 under `kubernetes-hard-way/terraform.tfstate`.
+
+### Add the house-price role to an existing lab
+
+The house-price Meshwork workflow lives in the app repository. The commands
+below assume sibling checkouts and run from the lab repository root. The
+workflow selects this lab's
+`infrastructure/terraform/project.awsconfig` automatically. Use `--aws-config`
+if your project profiles live elsewhere. It adds the app profile to a temporary
+copy when needed and verifies the AWS account against the existing bootstrap
+state. Install Meshwork using [the lab instructions](../../gitops/flux/README.md#run-with-meshwork).
+
+```sh
+../house-price-predictor/meshwork/house-price-iam-workflow bootstrap
+../house-price-predictor/meshwork/house-price-iam-workflow bootstrap --apply PATH_PRINTED_BY_PLAN
+```
+
+Review the printed plan before running the second command. Once bootstrap
+verifies the app role, merge the chart move into `main` in
+`house-price-predictor`. Keep `make kube-tunnel` running in the lab checkout
+and run the cutover:
+
+```sh
+../house-price-predictor/meshwork/house-price-iam-workflow cutover
+```
+
+The workflow verifies that the chart exists on published `main`, suspends the
+release, applies the lab's Flux manifests, reconciles the source, resumes the
+release, and verifies a live prediction. If the workflow stops after suspending
+the release, fix the reported issue and rerun `cutover`.
+
+Once the cutover passes and any CI jobs that use the legacy deployment role
+are disabled, run:
+
+```sh
+../house-price-predictor/meshwork/house-price-iam-workflow app
+../house-price-predictor/meshwork/house-price-iam-workflow app --apply PATH_PRINTED_BY_PLAN
+```
+
+Keep the Kubernetes API tunnel running for the app apply. The workflow checks
+that Flux has reconciled the HelmRelease at the new chart path. If the lab
+checkout is elsewhere, pass `--lab-repo` to the app workflow. Keep any existing `github_oidc_provider_arn` input in the app
+Terraform configuration. If the legacy SSM document lives in a different region
+from the state bucket, set the app profile's region or export `AWS_REGION`.
+
+#### Run the bootstrap manually
+
+Apply the `state-bucket` configuration against its existing local state and
+`account.auto.tfvars`. From `infrastructure/terraform`, run:
+
+```sh
+export AWS_CONFIG_FILE="$PWD/project.awsconfig"
+aws --profile kthw-bootstrap sts get-caller-identity &&
+AWS_PROFILE=kthw-bootstrap terraform -chdir=state-bucket init &&
+AWS_PROFILE=kthw-bootstrap terraform -chdir=state-bucket plan -out=house-price-role.tfplan &&
+AWS_PROFILE=kthw-bootstrap terraform -chdir=state-bucket show house-price-role.tfplan
+```
+
+Review the plan for a new app role and inline policy and an in-place S3
+bucket policy update. Resolve any unexpected changes before applying:
+
+```sh
+AWS_PROFILE=kthw-bootstrap terraform -chdir=state-bucket apply house-price-role.tfplan
+```
+
+For an existing `project.awsconfig`, add the following stanza if it is
+missing. Replace `PROJECT_ACCOUNT_ID` with the member account ID. New
+configs generated by `make aws-profiles` include this profile.
+
+```ini
+[profile house-price-provisioner]
+role_arn = arn:aws:iam::PROJECT_ACCOUNT_ID:role/house-price-provisioner
+source_profile = kthw-management
+```
+
+Verify it with `aws --profile house-price-provisioner sts get-caller-identity`.
+Follow the app repository's `deployment/terraform/README.md` to reinitialize
+the existing S3 backend. Apply the app's legacy access cleanup after the
+[Flux chart cutover](../../gitops/flux/README.md#move-an-existing-release-to-the-deploymenthelm-chart)
+and after disabling any CI jobs that still use the old deployment role.
 
 ## 3. Deploy the lab
 

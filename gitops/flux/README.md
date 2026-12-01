@@ -7,7 +7,7 @@ namespace-scoped service account to manage the release.
 
 ## Run with Meshwork
 
-The [Meshwork graph](workflow/graph.flux-lab.meshwork.yaml) runs preflight
+The [Meshwork graph](../../meshwork/flux/graph.flux-lab.meshwork.yaml) runs preflight
 checks, verifies DNS and HTTPS from both workers, installs the controllers,
 pauses Argo CD when migrating, reconciles the release, tests a real prediction,
 and then retires the old Application. The executable uses the same graph and
@@ -26,17 +26,17 @@ command sequence. The simulations run Meshwork locally, with fixture
 responses in place of Kubernetes, Helm, Flux, Git, and SSH commands.
 
 ```bash
-gitops/flux/flux-workflow test
-gitops/flux/flux-workflow scenarios
-gitops/flux/flux-workflow scenario prediction-fails
-gitops/flux/flux-workflow test prediction-fails --trace
+meshwork/flux-workflow test
+meshwork/flux-workflow scenarios
+meshwork/flux-workflow scenario prediction-fails
+meshwork/flux-workflow test prediction-fails --trace
 ```
 
 Use `scenarios` for one-line summaries and `scenario NAME` for the simulated
 inputs, passing criteria, expected command order, and any expected failure.
 Both commands work without Meshwork installed.
 
-The [scenario fixtures](workflow/scenarios.py) define command responses,
+The [scenario fixtures](../../meshwork/flux/scenarios.py) define command responses,
 execution order, and the expected stopping point. Add a case there to
 exercise a new cluster state or failure. A passing failure scenario confirms
 that the workflow stops issuing commands at the expected step. The suite
@@ -49,13 +49,13 @@ This option also requires Helm and the worker SSH aliases.
 
 ```bash
 # Fresh deployment with DNS already configured
-gitops/flux/flux-workflow apply
+meshwork/flux-workflow apply
 
 # Fresh deployment that needs CoreDNS and worker DNS configured
-gitops/flux/flux-workflow apply --configure-dns
+meshwork/flux-workflow apply --configure-dns
 
 # Existing Argo CD deployment after reviewing the migration prerequisites
-gitops/flux/flux-workflow apply --migrate
+meshwork/flux-workflow apply --migrate
 ```
 
 Before using `--migrate`, pause promotions, disable older CI jobs that deploy
@@ -92,8 +92,8 @@ The recovery scenarios run both attempts through Meshwork with simulated
 responses. For example:
 
 ```bash
-gitops/flux/flux-workflow scenario resume-delete-conflict
-gitops/flux/flux-workflow test resume-delete-conflict --trace
+meshwork/flux-workflow scenario resume-delete-conflict
+meshwork/flux-workflow test resume-delete-conflict --trace
 ```
 
 ## Install Flux
@@ -204,10 +204,46 @@ prediction to verify the UI and API together.
    kubectl delete namespace argocd --ignore-not-found
    ```
 
+## Move an existing release to the `deployment/helm` chart
+
+After merging the chart move into the app's `main`, keep `make kube-tunnel`
+running and run `../house-price-predictor/meshwork/house-price-iam-workflow cutover`
+from the lab repository root. For details and Terraform follow-up, see
+[the Meshwork rollout](../../infrastructure/terraform/README.md#add-the-house-price-role-to-an-existing-lab).
+
+For a manual cutover, use the following steps.
+
+1. Keep `make kube-tunnel` running and set
+   `export KUBECONFIG="$HOME/.kube/kthw-aws.yaml"` in the shell you use for Flux.
+   Suspend the existing release while the two repositories switch paths.
+
+   ```bash
+   flux suspend helmrelease house-price -n house-price
+   ```
+
+2. Merge the chart move into `main` in house-price-predictor. Flux reads
+   that branch. Then apply this repository's updated Flux manifests from
+   its root and fetch the new app revision before resuming the release.
+
+   ```bash
+   kubectl apply --server-side -k gitops/flux/apps
+   flux reconcile source git house-price -n house-price
+   flux resume helmrelease house-price -n house-price
+   make flux-status
+   ```
+
+3. Check that the source shows the expected `main` revision and that both
+   the chart and the release show `Ready=True`. Run `make house-price-tunnel`
+   and submit a prediction at `http://localhost:8501`.
+
+For a lab still running Argo CD, follow [the migration procedure](#migrate-from-argo-cd).
+For a fresh Flux deployment, merge the chart move into the app's `main`
+before following [the deployment procedure](#deploy-the-house-price-predictor).
+
 ## Releases and rollback
 
 Flux tracks `main` and uses
-`deployment/kubernetes/house-price-model/values-kthw-lab.yaml` to override the
+`deployment/helm/house-price-model/values-kthw-lab.yaml` to override the
 chart defaults. A new Git revision triggers reconciliation even when the
 chart version stays the same. The MLOps workflow validates the promotion on a
 temporary branch before updating `main`. Revert the promotion commit to

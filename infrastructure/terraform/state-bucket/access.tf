@@ -29,7 +29,7 @@ resource "aws_s3_bucket_policy" "state" {
       Action    = "s3:*"
       Resource  = "${aws_s3_bucket.state.arn}/*"
       Condition = {
-        ArnNotEquals = { "aws:PrincipalArn" = aws_iam_role.provisioner.arn }
+        ArnNotEquals = { "aws:PrincipalArn" = [aws_iam_role.provisioner.arn, aws_iam_role.house_price_provisioner.arn] }
       }
     }]
   })

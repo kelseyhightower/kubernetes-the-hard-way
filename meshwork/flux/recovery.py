@@ -18,7 +18,7 @@ GUIDANCE = {
 
 
 def retry_args(report):
-    args = ["gitops/flux/flux-workflow", "apply"]
+    args = ["meshwork/flux-workflow", "apply"]
     if report["migrate"]:
         args.append("--migrate")
     if report["configure_dns"]:

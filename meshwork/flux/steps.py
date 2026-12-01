@@ -11,7 +11,7 @@ import sys
 import time
 
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[2]
 APP_NS = "-n", "house-price"
 ARGO_NS = "-n", "argocd"
 APPLICATION = "applications.argoproj.io"

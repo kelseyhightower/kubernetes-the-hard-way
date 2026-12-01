@@ -20,15 +20,15 @@ spec:
   serviceAccountName: house-price-helm
   chart:
     spec:
-      chart: ./deployment/kubernetes/house-price-model
+      chart: ./deployment/helm/house-price-model
       sourceRef:
         kind: GitRepository
         name: house-price
       # Image promotions change the lab values without bumping Chart.yaml.
       reconcileStrategy: Revision
       valuesFiles:
-        - deployment/kubernetes/house-price-model/values.yaml
-        - deployment/kubernetes/house-price-model/values-kthw-lab.yaml
+        - deployment/helm/house-price-model/values.yaml
+        - deployment/helm/house-price-model/values-kthw-lab.yaml
   install:
     crds: Skip
     strategy:

@@ -17,7 +17,7 @@ from textwrap import fill
 from uuid import uuid4
 
 
-WORKFLOW_DIR = Path(__file__).resolve().with_name("workflow")
+WORKFLOW_DIR = Path(__file__).resolve().with_name("flux")
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(WORKFLOW_DIR))
 from scenarios import cases
@@ -113,7 +113,7 @@ def describe_case(name, details):
     for step, group in groupby(details["expected"]):
         count = sum(1 for _ in group)
         print(f"  {step}" + (f" ({count} consecutive calls)" if count > 1 else ""))
-    print(f"\nRun: gitops/flux/flux-workflow test {name} --trace")
+    print(f"\nRun: meshwork/flux-workflow test {name} --trace")
 
 
 def simulate_case(name, details):
@@ -170,7 +170,7 @@ def check_case(name, details, scenarios, trace):
     previous = details["after"]
     if previous:
         first = simulate_case(previous, scenarios[previous])
-        expected = ["gitops/flux/flux-workflow", "apply"]
+        expected = ["meshwork/flux-workflow", "apply"]
         if details["migrate"]:
             expected.append("--migrate")
         if details["configure_dns"]:
