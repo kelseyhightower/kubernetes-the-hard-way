@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""Test or execute the AWS lab Flux workflow through standalone Meshwork."""
+
+import argparse
+import hashlib
+from itertools import groupby
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from textwrap import fill
+from uuid import uuid4
+
+
+WORKFLOW_DIR = Path(__file__).resolve().with_name("flux")
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(WORKFLOW_DIR))
+from scenarios import cases
+from recovery import failure_guidance
+from steps import STAGES
+
+
+def execute(state, name):
+    with TemporaryDirectory(prefix="flux-lab-") as temporary:
+        work = Path(temporary)
+        shutil.copyfile(WORKFLOW_DIR / "graph.flux-lab.meshwork.yaml", work / "graph.flux-lab.meshwork.yaml")
+
+        request = json.dumps(state).encode()
+        (work / "request.json").write_bytes(request)
+        scenario = {
+            "graph": "flux-lab",
+            "name": name,
+            "marking": {"request": hashlib.sha256(request).hexdigest()},
+        }
+        (work / "run.scenario.flux-lab.meshwork.yaml").write_text(json.dumps(scenario))
+        bindings = {
+            "implementations": {
+                f"flux-lab.{stage}": {
+                    "argv": [sys.executable, str(WORKFLOW_DIR / "steps.py"), stage],
+                    "inputs": {start: "input.json"},
+                    "outputs": {end: "output.json"},
+                }
+                for stage, (start, end, unused) in STAGES.items()
+            },
+            "inputs": {"request": "request.json"},
+            "outputs": {"report": "report.json"},
+        }
+        (work / "subprocess.yaml").write_text(json.dumps(bindings))
+        testing = state["mode"] == "test"
+        environment = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+        process = subprocess.run(
+            ["meshwork", "execute", "--scenario", str(work / "run.scenario.flux-lab.meshwork.yaml"),
+             "--subprocess", str(work / "subprocess.yaml"), str(work)],
+            env=environment, text=True, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE if testing else None, check=False,
+        )
+        if process.returncode:
+            raise RuntimeError(f"Meshwork failed for {name}\n{process.stderr or process.stdout}")
+        return json.loads((work / "report.json").read_text())
+
+
+def expected_stages(details):
+    stages = list(STAGES)
+    if details["error"]:
+        return stages[:stages.index(details["error"][0])]
+    return stages
+
+
+def describe_case(name, details):
+    print(f"{name}\n{details['summary']}")
+    print("\nInput contract")
+    print(f"  Mode: test (simulated command responses)")
+    print(f"  migrate: {str(details['migrate']).lower()}")
+    print(f"  configure_dns: {str(details['configure_dns']).lower()}")
+    if details["after"]:
+        print(f"  First attempt: run the {details['after']} failure scenario through Meshwork.")
+        print("  Retry: run again from preflight against the recovered cluster fixtures.")
+    if details["expected_uid"]:
+        print(f"  expected_argo_uid: {details['expected_uid']}")
+    if details["expected_revision"]:
+        print(f"  expected_argo_revision: {details['expected_revision']}")
+    print("  Responses are keyed by command step. Fields are code (exit status),")
+    print("  stdout, and stderr. A list supplies one response per call in order.")
+    print("  Omitted fields and unlisted calls default to exit 0 and empty output.")
+    print("  The scenario supplies all inputs, including these configured responses.")
+    for step in dict.fromkeys(details["expected"]):
+        if step in details["responses"]:
+            print(fill(
+                f"{step}: {json.dumps(details['responses'][step])}", width=88,
+                initial_indent="    ", subsequent_indent="      ", break_long_words=False,
+                break_on_hyphens=False,
+            ))
+
+    print("\nPassing criteria")
+    print(fill(details["passing"], width=88, initial_indent="  ", subsequent_indent="  "))
+    if details["error"]:
+        stage, reason = details["error"]
+        print(f"  Expected stop: stage {stage} reports an error containing {reason!r}.")
+    else:
+        print("  Expected outcome: the workflow reports no error.")
+    completed = ", ".join(expected_stages(details)) or "none"
+    print(f"  Completed stages: {completed}")
+    print("  The command trace must match the order below exactly. Worker probes")
+    print("  must target their named nodes. Application deletion, when present,")
+    print("  must orphan workloads and specify the reviewed UID and resource version.")
+
+    print("\nExpected command order")
+    for step, group in groupby(details["expected"]):
+        count = sum(1 for _ in group)
+        print(f"  {step}" + (f" ({count} consecutive calls)" if count > 1 else ""))
+    print(f"\nRun: meshwork/flux-workflow test {name} --trace")
+
+
+def simulate_case(name, details):
+    expected = details["expected"]
+    expected_error = details["error"]
+    state = {
+        "mode": "test",
+        "migrate": details["migrate"],
+        "configure_dns": details["configure_dns"],
+        "expected_argo_uid": details["expected_uid"],
+        "expected_argo_revision": details["expected_revision"],
+        "responses": details["responses"],
+        "run_id": "test",
+        "commands": [],
+        "completed": [],
+    }
+    report = execute(state, name)
+    actual = [command["step"] for command in report["commands"]]
+    if actual != expected:
+        raise RuntimeError(f"{name}: expected command order {expected}, got {actual}. Error: {report.get('error')}")
+    failure = report.get("error")
+    completed = expected_stages(details)
+    if expected_error:
+        stage, reason = expected_error
+        if not failure or failure["stage"] != stage or reason not in failure["reason"]:
+            raise RuntimeError(f"{name}: expected failure in {stage} containing {reason!r}, got {failure}")
+    elif failure:
+        raise RuntimeError(f"{name}: unexpected workflow failure: {failure}")
+    if report["completed"] != completed:
+        raise RuntimeError(f"{name}: expected completed stages {completed}, got {report['completed']}")
+
+    for command in report["commands"]:
+        if command["step"] == "orphan-argo-app":
+            options = json.loads(command["stdin"])
+            if options["propagationPolicy"] != "Orphan" or options["preconditions"] != {
+                "uid": "argo-1", "resourceVersion": details["delete_version"],
+            }:
+                raise RuntimeError(f"{name}: Argo CD deletion must orphan workloads and pin the reviewed object")
+        if command["step"].startswith("dns-node-"):
+            worker = command["step"].removeprefix("dns-")
+            override = next(arg for arg in command["argv"] if arg.startswith("--overrides="))
+            if json.loads(override.partition("=")[2])["spec"]["nodeName"] != worker:
+                raise RuntimeError(f"{name}: DNS probe was not pinned to {worker}")
+    if details["guidance"]:
+        guidance = failure_guidance(report)
+        if not any(details["guidance"] in line for line in guidance) or any(
+            line.startswith("Retry: ") for line in guidance
+        ):
+            raise RuntimeError(f"{name}: unexpected recovery guidance {guidance}")
+    return report
+
+
+def check_case(name, details, scenarios, trace):
+    previous = details["after"]
+    if previous:
+        first = simulate_case(previous, scenarios[previous])
+        expected = ["meshwork/flux-workflow", "apply"]
+        if details["migrate"]:
+            expected.append("--migrate")
+        if details["configure_dns"]:
+            expected.append("--configure-dns")
+        if details["expected_uid"]:
+            expected += ["--expect-argo-uid", details["expected_uid"]]
+        if details["expected_revision"]:
+            expected += ["--expect-argo-revision", details["expected_revision"]]
+        if not first.get("error") or f"Retry: {shlex.join(expected)}" not in failure_guidance(first):
+            raise RuntimeError(f"{name}: the first attempt did not recommend the expected guarded retry")
+        if trace:
+            print(f"First attempt ({previous})")
+            print("\n".join(failure_guidance(first)))
+            print(json.dumps(first["commands"], indent=2))
+
+    report = simulate_case(name, details)
+    failure = report.get("error")
+    print(f"PASS {name}" + (f" ({failure['stage']} stopped subsequent commands)" if failure else ""))
+    if trace:
+        if failure:
+            print("\n".join(failure_guidance(report)))
+        print(json.dumps(report["commands"], indent=2))
+
+
+def main():
+    scenarios = cases()
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_subparsers(dest="mode", required=True)
+    modes.add_parser("scenarios", help="list the available simulated scenarios and their summaries")
+    describe = modes.add_parser("scenario", help="show the inputs and passing criteria for one scenario")
+    describe.add_argument("name", metavar="NAME", choices=scenarios)
+    test = modes.add_parser("test", help="exercise real Meshwork transitions with simulated commands")
+    test.add_argument("scenario", nargs="?", choices=scenarios, help="default: run all scenarios")
+    test.add_argument("--trace", action="store_true", help="print the ordered command arguments")
+    apply = modes.add_parser("apply", help="execute real commands against the AWS lab")
+    apply.add_argument("--configure-dns", action="store_true", help="install CoreDNS and configure both workers")
+    apply.add_argument("--migrate", action="store_true", help="use after reviewing the live migration prerequisites")
+    apply.add_argument("--expect-argo-uid", metavar="UID",
+                       help="on migration retry, require the same Argo CD Application UID")
+    apply.add_argument("--expect-argo-revision", metavar="SHA",
+                       help="on migration retry, require the previously reviewed Git revision")
+    args = parser.parse_args()
+    if args.mode == "apply" and args.expect_argo_uid is not None and (
+        not args.migrate or not args.expect_argo_uid.strip()
+    ):
+        apply.error("--expect-argo-uid requires --migrate and a nonempty UID")
+    if args.mode == "apply" and args.expect_argo_revision is not None and (
+        not args.expect_argo_uid or not re.fullmatch(r"[a-f0-9]{40}", args.expect_argo_revision)
+    ):
+        apply.error("--expect-argo-revision requires --expect-argo-uid and a 40-character Git SHA")
+
+    if args.mode == "scenarios":
+        width = max(map(len, scenarios))
+        for name, details in scenarios.items():
+            print(f"{name:<{width}}  {details['summary']}")
+        return 0
+    if args.mode == "scenario":
+        describe_case(args.name, scenarios[args.name])
+        return 0
+    if not shutil.which("meshwork"):
+        parser.error("standalone meshwork is required. See gitops/flux/README.md for the pinned install command.")
+    try:
+        if args.mode == "test":
+            selected = {args.scenario: scenarios[args.scenario]} if args.scenario else scenarios
+            for name, details in selected.items():
+                check_case(name, details, scenarios, args.trace)
+            print(f"{len(selected)} simulated Meshwork scenario(s) passed.")
+            return 0
+        state = {
+            "mode": "apply",
+            "migrate": args.migrate,
+            "configure_dns": args.configure_dns,
+            "expected_argo_uid": args.expect_argo_uid,
+            "expected_argo_revision": args.expect_argo_revision,
+            "kubeconfig": str(Path.home() / ".kube/kthw-aws.yaml"),
+            "run_id": uuid4().hex[:8],
+            "commands": [],
+            "completed": [],
+        }
+        report = execute(state, "apply")
+        failure = report.get("error")
+        if failure:
+            step = f" ({failure['step']})" if "step" in failure else ""
+            print(f"Stopped in {failure['stage']}{step}: {failure['reason']}", file=sys.stderr)
+            print("\n".join(failure_guidance(report)), file=sys.stderr)
+            return 1
+        print("Flux is ready and the prediction passed. Open the UI with make house-price-tunnel.")
+        return 0
+    except (OSError, RuntimeError, ValueError, KeyboardInterrupt) as error:
+        print(str(error) or "Workflow interrupted.", file=sys.stderr)
+        if args.mode == "apply":
+            print("No final stage report was available. Inspect the last attempted command and current lab state "
+                  "before retrying. Kubernetes may already have accepted changes.", file=sys.stderr)
+            if args.migrate:
+                print("Verify the original Argo CD Application UID and its sync state before retrying. "
+                      "If the Application is gone, verify Flux and review the AppProject separately.", file=sys.stderr)
+        return 130 if isinstance(error, KeyboardInterrupt) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

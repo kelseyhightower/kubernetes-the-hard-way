@@ -1,0 +1,40 @@
+namespace: /flux-lab
+places:
+  request: FluxLabRequest
+  checked: FluxLabState
+  network_ready: FluxLabState
+  controllers_ready: FluxLabState
+  handoff_ready: FluxLabState
+  release_ready: FluxLabState
+  verified: FluxLabState
+  report: FluxLabReport
+transitions:
+  preflight:
+    implementation: flux-lab.preflight
+  dns:
+    implementation: flux-lab.dns
+  install:
+    implementation: flux-lab.install
+  handoff:
+    implementation: flux-lab.handoff
+  deploy:
+    implementation: flux-lab.deploy
+  verify:
+    implementation: flux-lab.verify
+  retire:
+    implementation: flux-lab.retire
+arcs:
+  - [request, preflight]
+  - [preflight, checked]
+  - [checked, dns]
+  - [dns, network_ready]
+  - [network_ready, install]
+  - [install, controllers_ready]
+  - [controllers_ready, handoff]
+  - [handoff, handoff_ready]
+  - [handoff_ready, deploy]
+  - [deploy, release_ready]
+  - [release_ready, verify]
+  - [verify, verified]
+  - [verified, retire]
+  - [retire, report]
