@@ -16,7 +16,7 @@ You don't need to understand everything in the `ca.conf` file to complete this t
 
 Every certificate authority starts with a private key and root certificate. In this section we are going to create a self-signed certificate authority, and while that's all we need for this tutorial, this shouldn't be considered something you would do in a real-world production environment.
 
-Generate the CA configuration file, certificate, and private key:
+Generate the CA private key (`ca.key`), then use it with the provided `ca.conf` file to create the self-signed CA certificate (`ca.crt`):
 
 ```bash
 {
